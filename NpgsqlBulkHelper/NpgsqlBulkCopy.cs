@@ -119,21 +119,20 @@ public sealed class NpgsqlBulkCopy
 
     [RequiresUnreferencedCode("DataTable requires unreferenced code for AOT compatibility.")]
     [RequiresDynamicCode("DataTable requires dynamic code for AOT compatibility.")]
-    public async ValueTask<int> WriteToServerAsync(DataTable table, CancellationToken cancellationToken = default)
+    public async ValueTask<long> WriteToServerAsync(DataTable table, CancellationToken cancellationToken = default)
     {
         using var valuesEnumerator = new DataTableValuesEnumerator(table);
         return await WriteToServerAsync(valuesEnumerator, cancellationToken).ConfigureAwait(false);
     }
 
-    public async ValueTask<int> WriteToServerAsync(IDataReader reader, CancellationToken cancellationToken = default)
+    public async ValueTask<long> WriteToServerAsync(IDataReader reader, CancellationToken cancellationToken = default)
     {
         using var valuesEnumerator = reader is DbDataReader dbDataReader ? (IValuesEnumerator)new DbDataReaderEnumerator(dbDataReader) : new DataReaderEnumerator(reader);
         return await WriteToServerAsync(valuesEnumerator, cancellationToken).ConfigureAwait(false);
     }
 
-    private async ValueTask<int> WriteToServerAsync(IValuesEnumerator valuesEnumerator, CancellationToken cancellationToken = default)
+    private async ValueTask<long> WriteToServerAsync(IValuesEnumerator valuesEnumerator, CancellationToken cancellationToken = default)
     {
-        var rowsInserted = 0;
         var closeConnection = false;
         try
         {
@@ -241,13 +240,9 @@ public sealed class NpgsqlBulkCopy
                         await column.Writer.WriteAsync(writer, value, column.ProviderType).ConfigureAwait(false);
                     }
                 }
-
-                rowsInserted++;
             }
 
-            await writer.CompleteAsync(cancellationToken).ConfigureAwait(false);
-
-            return rowsInserted;
+            return (long)await writer.CompleteAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -304,8 +299,6 @@ public sealed class NpgsqlBulkCopy
                 return DateTimeToTimeWriter.Instance;
             case NpgsqlDbType.Time when fieldType == typeof(DateTimeOffset):
                 return DateTimeOffsetToTimeWriter.Instance;
-            case NpgsqlDbType.Time when fieldType == typeof(DateOnly):
-                return DateOnlyToTimeWriter.Instance;
             case NpgsqlDbType.Time when fieldType == typeof(TimeOnly):
                 return TimeOnlyToTimeWriter.Instance;
             case NpgsqlDbType.Time when fieldType == typeof(string):
@@ -313,8 +306,6 @@ public sealed class NpgsqlBulkCopy
             // time with time zone
             case NpgsqlDbType.TimeTz when fieldType == typeof(DateTime):
                 return DateTimeToTimeTzWriter.Instance;
-            case NpgsqlDbType.TimeTz when fieldType == typeof(DateOnly):
-                return DateOnlyToTimeTzWriter.Instance;
             case NpgsqlDbType.TimeTz when fieldType == typeof(TimeOnly):
                 return TimeOnlyToTimeTzWriter.Instance;
             case NpgsqlDbType.TimeTz when fieldType == typeof(string):

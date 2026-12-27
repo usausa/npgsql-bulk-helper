@@ -179,22 +179,6 @@ internal sealed class DateOnlyToDateWriter : IColumnWriter
         writer.WriteAsync(((DateOnly)value).ToDateTime(TimeOnly.MinValue), providerType);
 }
 
-internal sealed class DateOnlyToTimeWriter : IColumnWriter
-{
-    public static DateOnlyToTimeWriter Instance { get; } = new();
-
-    public Task WriteAsync(NpgsqlBinaryImporter writer, object value, NpgsqlDbType providerType) =>
-        writer.WriteAsync(((DateOnly)value).ToDateTime(TimeOnly.MinValue).TimeOfDay, providerType);
-}
-
-internal sealed class DateOnlyToTimeTzWriter : IColumnWriter
-{
-    public static DateOnlyToTimeTzWriter Instance { get; } = new();
-
-    public Task WriteAsync(NpgsqlBinaryImporter writer, object value, NpgsqlDbType providerType) =>
-        writer.WriteAsync(new DateTimeOffset(((DateOnly)value).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero), providerType);
-}
-
 internal sealed class DateOnlyToTimestampWriter : IColumnWriter
 {
     public static DateOnlyToTimestampWriter Instance { get; } = new();
@@ -256,7 +240,7 @@ internal sealed class StringToDateWriter : IColumnWriter
     public static StringToDateWriter Instance { get; } = new();
 
     public Task WriteAsync(NpgsqlBinaryImporter writer, object value, NpgsqlDbType providerType) =>
-        writer.WriteAsync(DateTime.Parse((string)value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal), providerType);
+        writer.WriteAsync(DateTimeOffset.Parse((string)value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal).DateTime, providerType);
 }
 
 internal sealed class StringToTimeWriter : IColumnWriter
@@ -264,7 +248,7 @@ internal sealed class StringToTimeWriter : IColumnWriter
     public static StringToTimeWriter Instance { get; } = new();
 
     public Task WriteAsync(NpgsqlBinaryImporter writer, object value, NpgsqlDbType providerType) =>
-        writer.WriteAsync(DateTime.Parse((string)value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal).TimeOfDay, providerType);
+        writer.WriteAsync(DateTimeOffset.Parse((string)value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal).TimeOfDay, providerType);
 }
 
 internal sealed class StringToTimeTzWriter : IColumnWriter
@@ -280,7 +264,7 @@ internal sealed class StringToTimestampWriter : IColumnWriter
     public static StringToTimestampWriter Instance { get; } = new();
 
     public Task WriteAsync(NpgsqlBinaryImporter writer, object value, NpgsqlDbType providerType) =>
-        writer.WriteAsync(DateTime.SpecifyKind(DateTime.Parse((string)value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal), DateTimeKind.Unspecified), providerType);
+        writer.WriteAsync(DateTimeOffset.Parse((string)value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal).DateTime, providerType);
 }
 
 internal sealed class StringToTimestampTzWriter : IColumnWriter
