@@ -52,6 +52,27 @@ internal sealed class SameTypeWriter<T> : IColumnWriter<T>
         writer.WriteAsync(value, providerType);
 }
 
+internal sealed class EnumWriter : IColumnWriter
+{
+    private readonly string dataTypeName;
+
+    public EnumWriter(string dataTypeName)
+    {
+        this.dataTypeName = dataTypeName;
+    }
+
+    public Task WriteAsync(NpgsqlBinaryImporter writer, object value, NpgsqlDbType providerType) =>
+        writer.WriteAsync(value, dataTypeName);
+}
+
+internal sealed class GuidToStringWriter : IColumnWriter
+{
+    public static GuidToStringWriter Instance { get; } = new();
+
+    public Task WriteAsync(NpgsqlBinaryImporter writer, object value, NpgsqlDbType providerType) =>
+        writer.WriteAsync(((Guid)value).ToString(), providerType);
+}
+
 //--------------------------------------------------------------------------------
 // Helper
 //--------------------------------------------------------------------------------
@@ -138,6 +159,14 @@ internal sealed class DateTimeOffsetToTimestampTzWriter : IColumnWriter
         writer.WriteAsync(new DateTime(((DateTimeOffset)value).UtcTicks, DateTimeKind.Utc), providerType);
 }
 
+internal sealed class DateTimeOffsetToStringWriter : IColumnWriter
+{
+    public static DateTimeOffsetToStringWriter Instance { get; } = new();
+
+    public Task WriteAsync(NpgsqlBinaryImporter writer, object value, NpgsqlDbType providerType) =>
+        writer.WriteAsync(((DateTimeOffset)value).ToString("O", CultureInfo.InvariantCulture), providerType);
+}
+
 //--------------------------------------------------------------------------------
 // DateOnly
 //--------------------------------------------------------------------------------
@@ -182,6 +211,14 @@ internal sealed class DateOnlyToTimestampTzWriter : IColumnWriter
         writer.WriteAsync(DateTime.SpecifyKind(((DateOnly)value).ToDateTime(TimeOnly.MinValue), DateTimeKind.Utc), providerType);
 }
 
+internal sealed class DateOnlyToStringWriter : IColumnWriter
+{
+    public static DateOnlyToStringWriter Instance { get; } = new();
+
+    public Task WriteAsync(NpgsqlBinaryImporter writer, object value, NpgsqlDbType providerType) =>
+        writer.WriteAsync(((DateOnly)value).ToString("O", CultureInfo.InvariantCulture), providerType);
+}
+
 //--------------------------------------------------------------------------------
 // TimeOnly
 //--------------------------------------------------------------------------------
@@ -200,6 +237,14 @@ internal sealed class TimeOnlyToTimeTzWriter : IColumnWriter
 
     public Task WriteAsync(NpgsqlBinaryImporter writer, object value, NpgsqlDbType providerType) =>
         writer.WriteAsync(new DateTimeOffset(DateOnly.MinValue.ToDateTime((TimeOnly)value), TimeSpan.Zero), providerType);
+}
+
+internal sealed class TimeOnlyToStringWriter : IColumnWriter
+{
+    public static TimeOnlyToStringWriter Instance { get; } = new();
+
+    public Task WriteAsync(NpgsqlBinaryImporter writer, object value, NpgsqlDbType providerType) =>
+        writer.WriteAsync(((TimeOnly)value).ToString("O", CultureInfo.InvariantCulture), providerType);
 }
 
 //--------------------------------------------------------------------------------
@@ -246,6 +291,14 @@ internal sealed class StringToTimestampTzWriter : IColumnWriter
         writer.WriteAsync(DateTime.Parse((string)value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal), providerType);
 }
 
+internal sealed class StringToGuidWriter : IColumnWriter
+{
+    public static StringToGuidWriter Instance { get; } = new();
+
+    public Task WriteAsync(NpgsqlBinaryImporter writer, object value, NpgsqlDbType providerType) =>
+        writer.WriteAsync(Guid.Parse((string)value), providerType);
+}
+
 //--------------------------------------------------------------------------------
 // JSON
 //--------------------------------------------------------------------------------
@@ -283,15 +336,31 @@ internal sealed class IpAddressWriter : IColumnWriter
     public static IpAddressWriter Instance { get; } = new();
 
     public Task WriteAsync(NpgsqlBinaryImporter writer, object value, NpgsqlDbType providerType) =>
-        writer.WriteAsync((IPAddress)value, providerType);
+        writer.WriteAsync((IPAddress)value, NpgsqlDbType.Inet);
 }
 
-internal sealed class StringToIpAddressWriter : IColumnWriter
+internal sealed class InetWriter : IColumnWriter
 {
-    public static StringToIpAddressWriter Instance { get; } = new();
+    public static InetWriter Instance { get; } = new();
 
     public Task WriteAsync(NpgsqlBinaryImporter writer, object value, NpgsqlDbType providerType) =>
-        writer.WriteAsync(IPAddress.Parse((string)value), providerType);
+        writer.WriteAsync((NpgsqlInet)value, NpgsqlDbType.Inet);
+}
+
+internal sealed class StringToInetWriter : IColumnWriter
+{
+    public static StringToInetWriter Instance { get; } = new();
+
+    public Task WriteAsync(NpgsqlBinaryImporter writer, object value, NpgsqlDbType providerType) =>
+        writer.WriteAsync(new NpgsqlInet((string)value), NpgsqlDbType.Inet);
+}
+
+internal sealed class IpNetworkWriter : IColumnWriter
+{
+    public static IpNetworkWriter Instance { get; } = new();
+
+    public Task WriteAsync(NpgsqlBinaryImporter writer, object value, NpgsqlDbType providerType) =>
+        writer.WriteAsync((IPNetwork)value, providerType);
 }
 
 internal sealed class PhysicalAddressWriter : IColumnWriter
@@ -427,6 +496,14 @@ internal sealed class TimeSpanToIntervalWriter : IColumnWriter<TimeSpan>
 
     public Task WriteAsync(NpgsqlBinaryImporter writer, TimeSpan value, NpgsqlDbType providerType) =>
         writer.WriteAsync(value, providerType);
+}
+
+internal sealed class TimeSpanToStringWriter : IColumnWriter
+{
+    public static TimeSpanToStringWriter Instance { get; } = new();
+
+    public Task WriteAsync(NpgsqlBinaryImporter writer, object value, NpgsqlDbType providerType) =>
+        writer.WriteAsync(((TimeSpan)value).ToString("c", CultureInfo.InvariantCulture), providerType);
 }
 
 //--------------------------------------------------------------------------------

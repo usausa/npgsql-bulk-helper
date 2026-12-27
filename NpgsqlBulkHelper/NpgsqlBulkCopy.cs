@@ -164,41 +164,41 @@ public sealed class NpgsqlBulkCopy
                 ref var column = ref columns[i];
                 column.ColumnName = col.ColumnName;
                 column.ProviderType = col.NpgsqlDbType ?? NpgsqlDbType.Unknown;
-                column.DataType = col.DataType ?? typeof(object);
+                column.DataType = col.DataType ?? (col.NpgsqlDbType is null ? typeof(object) : reader.GetFieldType(i));
+                column.DataTypeName = col.DataTypeName;
                 column.SourceOrdinal = i;
             }
 
             await reader.CloseAsync().ConfigureAwait(false);
 
             // Update mapping
-            foreach (var mapping in ColumnMappings)
+            if (ColumnMappings.Count > 0)
             {
-                int columnIndex;
-                if (String.IsNullOrEmpty(mapping.DestinationColumn))
+                var mappedColumns = new ColumnInfo[ColumnMappings.Count];
+                for (var i = 0; i < mappedColumns.Length; i++)
                 {
-                    columnIndex = mapping.DestinationOrdinal;
-                }
-                else
-                {
-                    columnIndex = -1;
-                    for (var i = 0; i < columns.Length; i++)
+                    var mapping = ColumnMappings[i];
+
+                    int columnIndex;
+                    if (String.IsNullOrEmpty(mapping.DestinationColumn))
                     {
-                        ref var c = ref columns[i];
-                        if (c.ColumnName == mapping.DestinationColumn)
+                        columnIndex = mapping.DestinationOrdinal;
+                    }
+                    else
+                    {
+                        columnIndex = Array.FindIndex(columns, x => x.ColumnName == mapping.DestinationColumn);
+                        if (columnIndex < 0)
                         {
-                            columnIndex = i;
-                            break;
+                            throw new InvalidOperationException($"Destination column {mapping.DestinationColumn} is not found.");
                         }
                     }
 
-                    if (columnIndex < 0)
-                    {
-                        throw new InvalidOperationException($"Destination column {mapping.DestinationColumn} is not found.");
-                    }
+                    ref var column = ref mappedColumns[i];
+                    column = columns[columnIndex];
+                    column.SourceOrdinal = String.IsNullOrEmpty(mapping.SourceColumn) ? mapping.SourceOrdinal : valuesEnumerator.GetOrdinal(mapping.SourceColumn);
                 }
 
-                ref var column = ref columns[columnIndex];
-                column.SourceOrdinal = String.IsNullOrEmpty(mapping.SourceColumn) ? mapping.SourceOrdinal : valuesEnumerator.GetOrdinal(mapping.SourceColumn);
+                columns = mappedColumns;
             }
 
             // Resolve writer
@@ -206,7 +206,7 @@ public sealed class NpgsqlBulkCopy
             {
                 ref var column = ref columns[i];
                 var fieldType = valuesEnumerator.GetFieldType(column.SourceOrdinal);
-                var w = FindWriter(column.ProviderType, column.DataType, fieldType);
+                var w = FindWriter(column.ProviderType, column.DataType, column.DataTypeName, fieldType);
                 if (w is null)
                 {
                     throw new InvalidOperationException($"Writer is not supported. fieldType=[{fieldType}], providerType=[{column.ProviderType}]");
@@ -258,7 +258,7 @@ public sealed class NpgsqlBulkCopy
         }
     }
 
-    private static IColumnWriter? FindWriter(NpgsqlDbType providerType, Type dbType, Type fieldType)
+    private static IColumnWriter? FindWriter(NpgsqlDbType providerType, Type dbType, string dataTypeName, Type fieldType)
     {
         if (CustomWriters.TryGetValue((fieldType, providerType), out var customWriter))
         {
@@ -268,7 +268,7 @@ public sealed class NpgsqlBulkCopy
         var underlyingType = Nullable.GetUnderlyingType(fieldType);
         if (underlyingType is not null)
         {
-            var innerWriter = FindWriter(providerType, dbType, underlyingType);
+            var innerWriter = FindWriter(providerType, dbType, dataTypeName, underlyingType);
             if (innerWriter is not null)
             {
                 return innerWriter;
@@ -278,6 +278,20 @@ public sealed class NpgsqlBulkCopy
         // ReSharper disable CommentTypo
         switch (providerType)
         {
+            case NpgsqlDbType.Unknown when fieldType.IsEnum:
+                return new EnumWriter(dataTypeName);
+            case NpgsqlDbType.Uuid when fieldType == typeof(string):
+                return StringToGuidWriter.Instance;
+            case NpgsqlDbType.Text or NpgsqlDbType.Varchar or NpgsqlDbType.Char or NpgsqlDbType.Citext when fieldType == typeof(Guid):
+                return GuidToStringWriter.Instance;
+            case NpgsqlDbType.Text or NpgsqlDbType.Varchar or NpgsqlDbType.Char or NpgsqlDbType.Citext when fieldType == typeof(DateTimeOffset):
+                return DateTimeOffsetToStringWriter.Instance;
+            case NpgsqlDbType.Text or NpgsqlDbType.Varchar or NpgsqlDbType.Char or NpgsqlDbType.Citext when fieldType == typeof(DateOnly):
+                return DateOnlyToStringWriter.Instance;
+            case NpgsqlDbType.Text or NpgsqlDbType.Varchar or NpgsqlDbType.Char or NpgsqlDbType.Citext when fieldType == typeof(TimeOnly):
+                return TimeOnlyToStringWriter.Instance;
+            case NpgsqlDbType.Text or NpgsqlDbType.Varchar or NpgsqlDbType.Char or NpgsqlDbType.Citext when fieldType == typeof(TimeSpan):
+                return TimeSpanToStringWriter.Instance;
             // date
             case NpgsqlDbType.Date when fieldType == typeof(DateTimeOffset):
                 return DateTimeOffsetToDateWriter.Instance;
@@ -338,8 +352,12 @@ public sealed class NpgsqlBulkCopy
             // inet / cidr
             case NpgsqlDbType.Inet or NpgsqlDbType.Cidr when fieldType == typeof(IPAddress):
                 return IpAddressWriter.Instance;
+            case NpgsqlDbType.Inet or NpgsqlDbType.Cidr when fieldType == typeof(NpgsqlInet):
+                return InetWriter.Instance;
             case NpgsqlDbType.Inet or NpgsqlDbType.Cidr when fieldType == typeof(string):
-                return StringToIpAddressWriter.Instance;
+                return StringToInetWriter.Instance;
+            case NpgsqlDbType.Cidr when fieldType == typeof(IPNetwork):
+                return IpNetworkWriter.Instance;
             // macaddr / macaddr8
             case NpgsqlDbType.MacAddr or NpgsqlDbType.MacAddr8 when fieldType == typeof(PhysicalAddress):
                 return PhysicalAddressWriter.Instance;
@@ -401,6 +419,8 @@ public sealed class NpgsqlBulkCopy
         public NpgsqlDbType ProviderType;
 
         public Type DataType;
+
+        public string DataTypeName;
 
         public int SourceOrdinal;
 
