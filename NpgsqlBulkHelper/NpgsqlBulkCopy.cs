@@ -4,7 +4,6 @@ using System.Collections;
 using System.Collections.Concurrent;
 using System.Data;
 using System.Data.Common;
-using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Text.Json;
@@ -22,38 +21,38 @@ public sealed class NpgsqlBulkCopy
 
     private static readonly Dictionary<Type, IColumnWriter> ArrayWriters = [];
 
-    private static readonly Dictionary<Type, IColumnWriter> GeometryWriters = [];
-
     private static readonly Dictionary<Type, IColumnWriter> RangeWriters = [];
 
     private static readonly ConcurrentDictionary<(Type FieldType, NpgsqlDbType ProviderType), IColumnWriter> CustomWriters = new();
+
+    private static int sequence;
 
     private readonly NpgsqlConnection con;
 
     public string? DestinationTableName { get; set; }
 
-    public int BulkCopyTimeout { get; set; }
+    public int? BulkCopyTimeout
+    {
+        get;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value ?? 0, nameof(value));
+            field = value;
+        }
+    }
 
     public List<NpgsqlBulkCopyColumnMapping> ColumnMappings { get; } = [];
 
     static NpgsqlBulkCopy()
     {
         // Same writers
-        SameTypeWriters[typeof(byte[])] = new SameTypeWriter<byte[]>();
-        SameTypeWriters[typeof(DateTimeOffset)] = new SameTypeWriter<DateTimeOffset>();
-        SameTypeWriters[typeof(TimeSpan)] = new SameTypeWriter<TimeSpan>();
-        SameTypeWriters[typeof(TimeOnly)] = new SameTypeWriter<TimeOnly>();
-        SameTypeWriters[typeof(BitArray)] = new SameTypeWriter<BitArray>();
-        SameTypeWriters[typeof(IPAddress)] = new SameTypeWriter<IPAddress>();
-        SameTypeWriters[typeof(PhysicalAddress)] = new SameTypeWriter<PhysicalAddress>();
+        SameTypeWriters[typeof(byte[])] = SameTypeWriter<byte[]>.Instance;
+        SameTypeWriters[typeof(DateTimeOffset)] = SameTypeWriter<DateTimeOffset>.Instance;
 
         // Convert writers
         ConvertWriters[typeof(bool)] = new ConvertWriter<bool>();
-        ConvertWriters[typeof(byte)] = new ConvertWriter<byte>();
-        ConvertWriters[typeof(sbyte)] = new ConvertWriter<sbyte>();
         ConvertWriters[typeof(char)] = new ConvertWriter<char>();
         ConvertWriters[typeof(short)] = new ConvertWriter<short>();
-        ConvertWriters[typeof(ushort)] = new ConvertWriter<ushort>();
         ConvertWriters[typeof(int)] = new ConvertWriter<int>();
         ConvertWriters[typeof(uint)] = new ConvertWriter<uint>();
         ConvertWriters[typeof(long)] = new ConvertWriter<long>();
@@ -78,15 +77,6 @@ public sealed class NpgsqlBulkCopy
         ArrayWriters[typeof(DateTime[])] = ArrayWriter<DateTime>.Instance;
         ArrayWriters[typeof(byte[][])] = ArrayWriter<byte[]>.Instance;
 
-        // Geometry writers
-        GeometryWriters[typeof(NpgsqlPoint)] = PointWriter.Instance;
-        GeometryWriters[typeof(NpgsqlLine)] = LineWriter.Instance;
-        GeometryWriters[typeof(NpgsqlLSeg)] = LSegWriter.Instance;
-        GeometryWriters[typeof(NpgsqlBox)] = BoxWriter.Instance;
-        GeometryWriters[typeof(NpgsqlPath)] = PathWriter.Instance;
-        GeometryWriters[typeof(NpgsqlPolygon)] = PolygonWriter.Instance;
-        GeometryWriters[typeof(NpgsqlCircle)] = CircleWriter.Instance;
-
         // Range writers
         RangeWriters[typeof(NpgsqlRange<int>)] = RangeWriter<int>.Instance;
         RangeWriters[typeof(NpgsqlRange<long>)] = RangeWriter<long>.Instance;
@@ -105,8 +95,6 @@ public sealed class NpgsqlBulkCopy
         CustomWriters[(fieldType, providerType)] = writer;
     }
 
-    [RequiresUnreferencedCode("Converter delegate uses object return type which may require reflection for AOT.")]
-    [RequiresDynamicCode("Converter delegate uses object return type which may require dynamic code for AOT.")]
     public static void RegisterWriter<T>(NpgsqlDbType providerType, Func<T, object> converter)
     {
         CustomWriters[(typeof(T), providerType)] = new DelegateWriter<T>(converter);
@@ -117,8 +105,6 @@ public sealed class NpgsqlBulkCopy
 
     public static void ClearCustomWriters() => CustomWriters.Clear();
 
-    [RequiresUnreferencedCode("DataTable requires unreferenced code for AOT compatibility.")]
-    [RequiresDynamicCode("DataTable requires dynamic code for AOT compatibility.")]
     public async ValueTask<long> WriteToServerAsync(DataTable table, CancellationToken cancellationToken = default)
     {
         using var valuesEnumerator = new DataTableValuesEnumerator(table);
@@ -136,7 +122,7 @@ public sealed class NpgsqlBulkCopy
         var closeConnection = false;
         try
         {
-            if (con.State != ConnectionState.Open)
+            if (con.FullState == ConnectionState.Closed)
             {
                 await con.OpenAsync(cancellationToken).ConfigureAwait(false);
                 closeConnection = true;
@@ -148,11 +134,16 @@ public sealed class NpgsqlBulkCopy
             await using var cmd = con.CreateCommand();
 #pragma warning restore CA2007
             cmd.CommandType = CommandType.Text;
+            if (BulkCopyTimeout is not null)
+            {
+                cmd.CommandTimeout = Math.Min(BulkCopyTimeout.Value, Int32.MaxValue / 1000);
+            }
+
 #pragma warning disable CA2100
-            cmd.CommandText = $"SELECT * FROM {tableName} WHERE false";
+            cmd.CommandText = $"SELECT * FROM {tableName} WHERE false /* {Interlocked.Increment(ref sequence)} */";
 #pragma warning restore CA2100
 #pragma warning disable CA2007
-            await using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.SchemaOnly | CommandBehavior.KeyInfo, cancellationToken).ConfigureAwait(false);
+            await using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.SchemaOnly, cancellationToken).ConfigureAwait(false);
 #pragma warning restore CA2007
             var columnSchema = await reader.GetColumnSchemaAsync(cancellationToken).ConfigureAwait(false);
 
@@ -188,13 +179,24 @@ public sealed class NpgsqlBulkCopy
                         columnIndex = Array.FindIndex(columns, x => x.ColumnName == mapping.DestinationColumn);
                         if (columnIndex < 0)
                         {
-                            throw new InvalidOperationException($"Destination column {mapping.DestinationColumn} is not found.");
+                            throw new InvalidOperationException($"Destination column is not found. name=[{mapping.DestinationColumn}]");
                         }
                     }
 
                     ref var column = ref mappedColumns[i];
                     column = columns[columnIndex];
-                    column.SourceOrdinal = String.IsNullOrEmpty(mapping.SourceColumn) ? mapping.SourceOrdinal : valuesEnumerator.GetOrdinal(mapping.SourceColumn);
+                    if (String.IsNullOrEmpty(mapping.SourceColumn))
+                    {
+                        column.SourceOrdinal = mapping.SourceOrdinal;
+                    }
+                    else
+                    {
+                        column.SourceOrdinal = valuesEnumerator.GetOrdinal(mapping.SourceColumn);
+                        if (column.SourceOrdinal < 0)
+                        {
+                            throw new InvalidOperationException($"Source column is not found. name=[{mapping.SourceColumn}]");
+                        }
+                    }
                 }
 
                 columns = mappedColumns;
@@ -219,30 +221,38 @@ public sealed class NpgsqlBulkCopy
 #pragma warning disable CA2007
             await using var writer = await con.BeginBinaryImportAsync($"COPY {tableName} ({columnList}) FROM STDIN (FORMAT BINARY)", cancellationToken).ConfigureAwait(false);
 #pragma warning restore CA2007
-            if (BulkCopyTimeout > 0)
+            if (BulkCopyTimeout is not null)
             {
-                writer.Timeout = TimeSpan.FromSeconds(BulkCopyTimeout);
+                writer.Timeout = TimeSpan.FromMilliseconds(Math.Min(BulkCopyTimeout.Value * 1000L, Int32.MaxValue));
             }
 
-            while (await valuesEnumerator.MoveNextAsync(cancellationToken).ConfigureAwait(false))
+            try
             {
-                await writer.StartRowAsync(cancellationToken).ConfigureAwait(false);
-                for (var i = 0; i < columns.Length; i++)
+                while (await valuesEnumerator.MoveNextAsync(cancellationToken).ConfigureAwait(false))
                 {
-                    ref var column = ref columns[i];
-                    var value = valuesEnumerator.GetValue(column.SourceOrdinal);
-                    if (value is DBNull or null)
+                    await writer.StartRowAsync(cancellationToken).ConfigureAwait(false);
+                    for (var i = 0; i < columns.Length; i++)
                     {
-                        await writer.WriteNullAsync(cancellationToken).ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        await column.Writer.WriteAsync(writer, value, column.ProviderType).ConfigureAwait(false);
+                        ref var column = ref columns[i];
+                        var value = valuesEnumerator.GetValue(column.SourceOrdinal);
+                        if (value is DBNull or null)
+                        {
+                            await writer.WriteNullAsync(cancellationToken).ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            await column.Writer.WriteAsync(writer, value, column.ProviderType, cancellationToken).ConfigureAwait(false);
+                        }
                     }
                 }
-            }
 
-            return (long)await writer.CompleteAsync(cancellationToken).ConfigureAwait(false);
+                return (long)await writer.CompleteAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                await AbortAsync(writer, cancellationToken).ConfigureAwait(false);
+                throw;
+            }
         }
         finally
         {
@@ -250,6 +260,33 @@ public sealed class NpgsqlBulkCopy
             {
                 await con.CloseAsync().ConfigureAwait(false);
             }
+        }
+    }
+
+    private async ValueTask AbortAsync(NpgsqlBinaryImporter writer, CancellationToken cancellationToken)
+    {
+        using var source = new CancellationTokenSource();
+        try
+        {
+            var task = writer.CloseAsync(source.Token).AsTask();
+            var timeout = new NpgsqlConnectionStringBuilder(con.ConnectionString).CancellationTimeout;
+            var delay = timeout == 0 ? Timeout.Infinite : Math.Max(timeout, 1);
+#pragma warning disable CA2007
+            await using var registration = cancellationToken.Register(
+                static x =>
+                {
+                    var (cts, millisecondsDelay) = ((CancellationTokenSource, int))x!;
+                    cts.CancelAfter(millisecondsDelay);
+                },
+                (source, delay));
+#pragma warning restore CA2007
+            await task.ConfigureAwait(false);
+        }
+        catch (NpgsqlException)
+        {
+        }
+        catch (OperationCanceledException)
+        {
         }
     }
 
@@ -273,12 +310,14 @@ public sealed class NpgsqlBulkCopy
         // ReSharper disable CommentTypo
         switch (providerType)
         {
-            case NpgsqlDbType.Unknown when fieldType.IsEnum:
-                return new EnumWriter(dataTypeName);
+            case NpgsqlDbType.Unknown when fieldType.IsEnum || ((fieldType == typeof(string)) && dbType.IsEnum):
+                return new DataTypeNameWriter(dataTypeName);
             case NpgsqlDbType.Uuid when fieldType == typeof(string):
                 return StringToGuidWriter.Instance;
             case NpgsqlDbType.Text or NpgsqlDbType.Varchar or NpgsqlDbType.Char or NpgsqlDbType.Citext when fieldType == typeof(Guid):
                 return GuidToStringWriter.Instance;
+            case NpgsqlDbType.Text or NpgsqlDbType.Varchar or NpgsqlDbType.Char or NpgsqlDbType.Citext when fieldType == typeof(DateTime):
+                return DateTimeToStringWriter.Instance;
             case NpgsqlDbType.Text or NpgsqlDbType.Varchar or NpgsqlDbType.Char or NpgsqlDbType.Citext when fieldType == typeof(DateTimeOffset):
                 return DateTimeOffsetToStringWriter.Instance;
             case NpgsqlDbType.Text or NpgsqlDbType.Varchar or NpgsqlDbType.Char or NpgsqlDbType.Citext when fieldType == typeof(DateOnly):
@@ -288,6 +327,8 @@ public sealed class NpgsqlBulkCopy
             case NpgsqlDbType.Text or NpgsqlDbType.Varchar or NpgsqlDbType.Char or NpgsqlDbType.Citext when fieldType == typeof(TimeSpan):
                 return TimeSpanToStringWriter.Instance;
             // date
+            case NpgsqlDbType.Date when fieldType == typeof(DateTime):
+                return DateTimeToDateWriter.Instance;
             case NpgsqlDbType.Date when fieldType == typeof(DateTimeOffset):
                 return DateTimeOffsetToDateWriter.Instance;
             case NpgsqlDbType.Date when fieldType == typeof(DateOnly):
@@ -301,6 +342,8 @@ public sealed class NpgsqlBulkCopy
                 return DateTimeOffsetToTimeWriter.Instance;
             case NpgsqlDbType.Time when fieldType == typeof(TimeOnly):
                 return TimeOnlyToTimeWriter.Instance;
+            case NpgsqlDbType.Time when fieldType == typeof(TimeSpan):
+                return TimeSpanToTimeWriter.Instance;
             case NpgsqlDbType.Time when fieldType == typeof(string):
                 return StringToTimeWriter.Instance;
             // time with time zone
@@ -333,6 +376,13 @@ public sealed class NpgsqlBulkCopy
                 return IntervalWriter.Instance;
             case NpgsqlDbType.Interval when fieldType == typeof(TimeSpan):
                 return TimeSpanToIntervalWriter.Instance;
+            // bit / bit varying
+            case NpgsqlDbType.Bit or NpgsqlDbType.Varbit when fieldType == typeof(BitArray):
+                return SameTypeWriter<BitArray>.Instance;
+            case NpgsqlDbType.Bit or NpgsqlDbType.Varbit when fieldType == typeof(bool):
+                return SameTypeWriter<bool>.Instance;
+            case NpgsqlDbType.Bit or NpgsqlDbType.Varbit when fieldType == typeof(string):
+                return SameTypeWriter<string>.Instance;
             // json / jsonb
             case NpgsqlDbType.Json or NpgsqlDbType.Jsonb when fieldType == typeof(string):
                 return StringToJsonWriter.Instance;
@@ -373,7 +423,7 @@ public sealed class NpgsqlBulkCopy
         // ReSharper restore CommentTypo
 
         // Array types
-        if (fieldType.IsArray && ArrayWriters.TryGetValue(fieldType, out var arrayWriter))
+        if (fieldType.IsArray && (providerType != NpgsqlDbType.Unknown) && ArrayWriters.TryGetValue(fieldType, out var arrayWriter))
         {
             return arrayWriter;
         }
@@ -387,12 +437,6 @@ public sealed class NpgsqlBulkCopy
             }
         }
 
-        // Geometry types (fallback)
-        if (GeometryWriters.TryGetValue(fieldType, out var geometryWriter))
-        {
-            return geometryWriter;
-        }
-
         // Same type only
         if ((dbType == fieldType) && SameTypeWriters.TryGetValue(dbType, out var writer))
         {
@@ -400,7 +444,18 @@ public sealed class NpgsqlBulkCopy
         }
 
         // Can convert
-        return ConvertWriters.GetValueOrDefault(dbType);
+        if (ConvertWriters.TryGetValue(dbType, out var convertWriter))
+        {
+            return convertWriter;
+        }
+
+        // Same type or array
+        if ((dbType == fieldType) || (fieldType.IsArray && (dbType == typeof(Array))))
+        {
+            return new DataTypeNameWriter(dataTypeName);
+        }
+
+        return null;
     }
 
     private struct ColumnInfo

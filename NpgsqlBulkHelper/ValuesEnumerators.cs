@@ -2,12 +2,9 @@ namespace NpgsqlBulkHelper;
 
 using System.Data;
 using System.Data.Common;
-using System.Diagnostics.CodeAnalysis;
 
 internal interface IValuesEnumerator : IDisposable
 {
-    int FieldCount { get; }
-
     int GetOrdinal(string name);
 
     Type GetFieldType(int index);
@@ -21,12 +18,9 @@ internal sealed class DbDataReaderEnumerator : IValuesEnumerator
 {
     private readonly DbDataReader dataReader;
 
-    public int FieldCount { get; }
-
     public DbDataReaderEnumerator(DbDataReader dataReader)
     {
         this.dataReader = dataReader;
-        FieldCount = dataReader.FieldCount;
     }
 
     public void Dispose()
@@ -46,12 +40,9 @@ internal sealed class DataReaderEnumerator : IValuesEnumerator
 {
     private readonly IDataReader dataReader;
 
-    public int FieldCount { get; }
-
     public DataReaderEnumerator(IDataReader dataReader)
     {
         this.dataReader = dataReader;
-        FieldCount = dataReader.FieldCount;
     }
 
     public void Dispose()
@@ -72,15 +63,11 @@ internal sealed class DataReaderEnumerator : IValuesEnumerator
     public object GetValue(int index) => dataReader.GetValue(index);
 }
 
-[RequiresUnreferencedCode("DataTable requires unreferenced code for AOT compatibility.")]
-[RequiresDynamicCode("DataTable requires dynamic code for AOT compatibility.")]
 internal sealed class DataTableValuesEnumerator : IValuesEnumerator
 {
     private readonly DataTable table;
 
     private readonly IEnumerator<DataRow> dataRows;
-
-    public int FieldCount => table.Columns.Count;
 
     public DataTableValuesEnumerator(DataTable table)
     {
@@ -100,7 +87,15 @@ internal sealed class DataTableValuesEnumerator : IValuesEnumerator
     public ValueTask<bool> MoveNextAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return new(dataRows.MoveNext());
+        while (dataRows.MoveNext())
+        {
+            if (dataRows.Current.RowState != DataRowState.Deleted)
+            {
+                return new(true);
+            }
+        }
+
+        return new(false);
     }
 
     public object GetValue(int index) => dataRows.Current[index];

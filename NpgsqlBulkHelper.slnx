@@ -17,4 +17,7 @@
     <File Path="NpgsqlBulkHelper.sln.DotSettings" />
     <File Path="README.md" />
   </Folder>
+  <Folder Name="/Test/">
+    <Project Path="NpgsqlBulkHelper.Tests/NpgsqlBulkHelper.Tests.csproj" />
+  </Folder>
 </Solution>
